@@ -1,17 +1,43 @@
 #!/usr/bin/env python3
 """
-GitLab inventory: lists every group and every project (repository) the token
-can see, and writes the result to CSV + JSON.
+GitLab Discovery — Lists every group and project (repository) visible to
+a GitLab personal access token and exports the results to CSV and JSON.
 
-Usage:
-    export GITLAB_TOKEN=glpat-xxxxxxxxxxxxxxxxxxxx
-    python3 gitlab_inventory.py                      # gitlab.com, your memberships
-    python3 gitlab_inventory.py --all-visible        # everything the token can see
-    python3 gitlab_inventory.py --group mygroup      # one group + its subgroups
-    python3 gitlab_inventory.py --url https://gitlab.mycompany.com
+Features:
+  - Automatic keyset pagination (handles thousands of projects)
+  - Retry with exponential back-off on rate-limit (429) and server errors (5xx)
+  - Scoped queries: all memberships, all visible, or a specific group tree
+  - No third-party packages required — uses only the Python standard library
 
-Requires: Python 3.8+. No third-party packages.
-Token scope needed: read_api (minimum).
+Prerequisites:
+  - Python 3.8+
+  - A GitLab Personal Access Token with the "read_api" scope
+    (create at: GitLab -> Settings -> Access Tokens)
+  - Network access to the target GitLab instance
+
+How to run:
+  Step 1: Set your GitLab token:
+      export GITLAB_TOKEN=glpat-your-token-here          # Linux/macOS
+      $env:GITLAB_TOKEN = "glpat-your-token-here"        # PowerShell
+      set GITLAB_TOKEN=glpat-your-token-here              # Windows cmd
+
+  Step 2: Run the script:
+      python discovery.py --group "your-group-name"
+
+  Step 3: Check the output files in the current directory:
+      - gitlab_inventory.csv  (spreadsheet-ready table of all repos)
+      - gitlab_inventory.json (full API payload for audit/reference)
+
+Usage examples:
+    python discovery.py --group my-org                    # one group + subgroups
+    python discovery.py --token glpat-xxx --group my-org  # pass token directly
+    python discovery.py --all-visible                     # everything visible
+    python discovery.py --url https://gitlab.mycompany.com --group my-org
+
+Troubleshooting:
+  - "401 Unauthorized"  -> Token is expired or invalid.
+  - "403 Forbidden"     -> Token needs the read_api scope.
+  - Script hangs / slow -> Use --group to limit the scan scope.
 """
 
 import argparse
@@ -108,7 +134,7 @@ def fetch_projects(api_base: str, token: str, all_visible: bool, root_group: str
         yield from paginate(
             f"{api_base}/groups/{encoded}/projects",
             token,
-            {"include_subgroups": "true", "archived": "false"},
+            {"include_subgroups": "true", "archived": "false", "statistics": "true"},
         )
     else:
         params = {"statistics": "true"}
@@ -119,17 +145,24 @@ def fetch_projects(api_base: str, token: str, all_visible: bool, root_group: str
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default="https://gitlab.com", help="GitLab base URL")
-    ap.add_argument("--group", help="Limit to this group path (e.g. 'my-org' or 'my-org/team-a')")
+    ap.add_argument("--url", default="https://gitlab.com",
+                    help="GitLab base URL (default: https://gitlab.com)")
+    ap.add_argument("--token",
+                    help="GitLab personal access token (read_api scope). "
+                         "If omitted, reads GITLAB_TOKEN env variable.")
+    ap.add_argument("--group",
+                    help="Limit to this group path, e.g. 'my-org' or 'my-org/team-a' (recommended)")
     ap.add_argument("--all-visible", action="store_true",
-                    help="List every project the token can see (default: only memberships)")
+                    help="List every project the token can see (default: only memberships). "
+                         "WARNING: on gitlab.com this can be very slow — use --group instead.")
     ap.add_argument("--out-prefix", default="gitlab_inventory",
                     help="Output filename prefix (default: gitlab_inventory)")
     args = ap.parse_args()
 
-    token = os.environ.get("GITLAB_TOKEN")
+    token = args.token or os.environ.get("GITLAB_TOKEN")
     if not token:
-        die("Set GITLAB_TOKEN environment variable (personal access token, read_api scope).")
+        die("No token provided. Pass --token or set the GITLAB_TOKEN environment variable "
+            "(personal access token, read_api scope).")
 
     api_base = args.url.rstrip("/") + "/api/v4"
     print(f"Connecting to {api_base}...", file=sys.stderr)
@@ -148,6 +181,21 @@ def main():
     projects = list(fetch_projects(api_base, token, args.all_visible, args.group))
     print(f"  {len(projects)} project(s) / repo(s) found", file=sys.stderr)
 
+    # Enrich projects with statistics and LFS info
+    # (group project listings with keyset pagination omit statistics,
+    #  and lfs_enabled may not be present in list responses)
+    needs_enrichment = [p for p in projects
+                        if not p.get("statistics") or "lfs_enabled" not in p]
+    if needs_enrichment:
+        print(f"Fetching repo details for {len(needs_enrichment)} project(s)...", file=sys.stderr)
+        for i, p in enumerate(needs_enrichment, 1):
+            detail, _ = api_get(f"{api_base}/projects/{p['id']}?statistics=true", token)
+            p["statistics"] = detail.get("statistics", {})
+            p["lfs_enabled"] = detail.get("lfs_enabled", False)
+            if i % 25 == 0:
+                print(f"  {i}/{len(needs_enrichment)} done...", file=sys.stderr)
+        print(f"  {len(needs_enrichment)} project(s) enriched", file=sys.stderr)
+
     # Write JSON (full payload, useful for audits)
     json_path = f"{args.out_prefix}.json"
     with open(json_path, "w", encoding="utf-8") as f:
@@ -161,7 +209,8 @@ def main():
         w.writerow([
             "project_id", "project_name", "path_with_namespace", "group_path",
             "visibility", "default_branch", "archived", "empty_repo",
-            "repo_size_bytes", "last_activity_at", "created_at",
+            "repo_size_bytes", "lfs_enabled", "lfs_objects_size_bytes",
+            "storage_size_bytes", "last_activity_at", "created_at",
             "http_clone_url", "ssh_clone_url", "web_url",
         ])
         for p in projects:
@@ -177,6 +226,9 @@ def main():
                 p.get("archived"),
                 p.get("empty_repo"),
                 stats.get("repository_size"),
+                p.get("lfs_enabled"),
+                stats.get("lfs_objects_size"),
+                stats.get("storage_size"),
                 p.get("last_activity_at"),
                 p.get("created_at"),
                 p.get("http_url_to_repo"),
@@ -195,6 +247,8 @@ def main():
         for p in sorted(by_group[group_path], key=lambda x: x.get("name", "")):
             print(f"  - {p.get('name')}  <{p.get('http_url_to_repo')}>")
 
+    print(f"\nDiscovery complete. {len(projects)} repositories found across {len(groups)} groups.",
+          file=sys.stderr)
 
 if __name__ == "__main__":
     main()

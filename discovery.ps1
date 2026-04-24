@@ -469,6 +469,27 @@ Write-Host "Fetching projects (repositories)..." -ForegroundColor Cyan
 $projects = @(Get-GitLabProjects -ApiBase $apiBase -Token $Token -AllVisible $AllVisible.IsPresent -RootGroup $Group)
 Write-Host "  $($projects.Count) project(s) / repo(s) found" -ForegroundColor Gray
 
+# --- Enrich projects with statistics and LFS info -------------------------
+# Group project listings with keyset pagination omit statistics and lfs_enabled
+$needsEnrich = @($projects | Where-Object {
+    -not $_.PSObject.Properties["statistics"] -or
+    -not $_.PSObject.Properties["lfs_enabled"]
+})
+if ($needsEnrich.Count -gt 0) {
+    Write-Host "Fetching repo details for $($needsEnrich.Count) project(s)..." -ForegroundColor Cyan
+    $count = 0
+    foreach ($p in $needsEnrich) {
+        $detail = Invoke-GitLabApi -Uri "$apiBase/projects/$($p.id)?statistics=true" -Token $Token
+        $p | Add-Member -NotePropertyName "statistics" -NotePropertyValue $detail.Data.statistics -Force
+        $p | Add-Member -NotePropertyName "lfs_enabled" -NotePropertyValue $detail.Data.lfs_enabled -Force
+        $count++
+        if ($count % 25 -eq 0) {
+            Write-Host "  $count/$($needsEnrich.Count) done..." -ForegroundColor Gray
+        }
+    }
+    Write-Host "  $($needsEnrich.Count) project(s) enriched" -ForegroundColor Gray
+}
+
 # --- Write JSON output (full API payload, useful for audits) ---------------
 $jsonPath = "${OutPrefix}.json"
 $jsonPayload = @{
@@ -483,20 +504,23 @@ Write-Host "Wrote $jsonPath" -ForegroundColor Green
 $csvPath = "${OutPrefix}.csv"
 $csvRows = foreach ($p in $projects) {
     [PSCustomObject]@{
-        project_id         = $p.id
-        project_name       = $p.name
-        path_with_namespace = $p.path_with_namespace
-        group_path         = if ($p.namespace) { $p.namespace.full_path } else { "" }
-        visibility         = $p.visibility
-        default_branch     = $p.default_branch
-        archived           = $p.archived
-        empty_repo         = $p.empty_repo
-        repo_size_bytes    = if ($p.PSObject.Properties["statistics"] -and $p.statistics) { $p.statistics.repository_size } else { "" }
-        last_activity_at   = $p.last_activity_at
-        created_at         = $p.created_at
-        http_clone_url     = $p.http_url_to_repo
-        ssh_clone_url      = $p.ssh_url_to_repo
-        web_url            = $p.web_url
+        project_id            = $p.id
+        project_name          = $p.name
+        path_with_namespace   = $p.path_with_namespace
+        group_path            = if ($p.namespace) { $p.namespace.full_path } else { "" }
+        visibility            = $p.visibility
+        default_branch        = $p.default_branch
+        archived              = $p.archived
+        empty_repo            = $p.empty_repo
+        repo_size_bytes       = if ($p.PSObject.Properties["statistics"] -and $p.statistics) { $p.statistics.repository_size } else { "" }
+        lfs_enabled           = if ($p.PSObject.Properties["lfs_enabled"]) { $p.lfs_enabled } else { "" }
+        lfs_objects_size_bytes = if ($p.PSObject.Properties["statistics"] -and $p.statistics) { $p.statistics.lfs_objects_size } else { "" }
+        storage_size_bytes    = if ($p.PSObject.Properties["statistics"] -and $p.statistics) { $p.statistics.storage_size } else { "" }
+        last_activity_at      = $p.last_activity_at
+        created_at            = $p.created_at
+        http_clone_url        = $p.http_url_to_repo
+        ssh_clone_url         = $p.ssh_url_to_repo
+        web_url               = $p.web_url
     }
 }
 
