@@ -9,6 +9,12 @@ A lightweight PowerShell script that inventories all **groups** and **repositori
 - Exports results to **CSV** (spreadsheet-ready) and **JSON** (full API payload)
 - Prints a grouped summary to the console
 
+## Planning a move to GitHub?
+
+Separate archived and empty projects from active repositories. Check large repositories and Git LFS usage before choosing a pilot. Keep the CSV private because it contains project names and clone URLs.
+
+[See what Shyftport migrates from GitLab to GitHub](https://shyftport.dev/en/gitlab-to-github-migration?utm_source=github&utm_medium=readme&utm_campaign=gl_discovery).
+
 ## Prerequisites
 
 | Requirement | Details |
