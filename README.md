@@ -15,6 +15,8 @@ Separate archived and empty projects from active repositories. Check large repos
 
 [See what Shyftport migrates from GitLab to GitHub](https://shyftport.dev/en/gitlab-to-github-migration?utm_source=github&utm_medium=readme&utm_campaign=gl_discovery).
 
+**[Run the free GitLab migration readiness Action](https://github.com/n8group-oss/shyftport-migration-readiness)** to turn a discovery CSV into a Markdown report on repository sizes, Git LFS and missing data. No GitLab token is needed to analyze the file.
+
 ## Prerequisites
 
 | Requirement | Details |
